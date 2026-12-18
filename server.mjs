@@ -1,61 +1,44 @@
-import { fileURLToPath } from 'node:url';
+// Local development server: node server.mjs  ->  http://127.0.0.1:3030
+// Serves the page and maps /api/* to the same dispatch() the Vercel functions use.
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import { dispatch } from './lib/desk.js';
 
-const page = new URL('./index.html', import.meta.url);
-const db = new DatabaseSync(fileURLToPath(new URL('./desk.sqlite', import.meta.url)));
-db.exec(`
-  CREATE TABLE IF NOT EXISTS tickets (
-    id INTEGER PRIMARY KEY,
-    title TEXT NOT NULL,
-    owner TEXT
-  );
-  INSERT OR IGNORE INTO tickets (id, title, owner) VALUES
-    (1, 'Printer offline', NULL),
-    (2, 'Projector flickers', 'Mira'),
-    (3, 'Printer offline', NULL),
-    (4, 'Wi-Fi drops in Room 6', NULL);
-`);
+const page = new URL('./public/index.html', import.meta.url);
+const PORT = Number(process.env.PORT) || 3030;
 
-function json(res, status, data) {
-  res.writeHead(status, {'Content-Type': 'application/json'});
+function send(res, status, data, headers = {}) {
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers });
   res.end(JSON.stringify(data));
 }
 
 async function readBody(req) {
-  let body = '';
+  let raw = '';
   req.setEncoding('utf8');
   for await (const chunk of req) {
-    body += chunk;
-    if (body.length > 8192) throw new Error('Body too large');
+    raw += chunk;
+    if (raw.length > 8192) throw new Error('Body too large');
   }
-  return JSON.parse(body);
+  return raw ? JSON.parse(raw) : {};
 }
 
 createServer(async (req, res) => {
-  const path = new URL(req.url, 'http://localhost').pathname;
+  const url = new URL(req.url, 'http://localhost');
   try {
-    if (req.method === 'GET' && path === '/') {
-      res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+    if (req.method === 'GET' && url.pathname === '/') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(readFileSync(page));
     }
-    if (req.method === 'GET' && path === '/tickets') {
-      return json(res, 200, db.prepare('SELECT * FROM tickets ORDER BY id').all());
+    const match = url.pathname.match(/^\/api\/(\w+)$/);
+    if (!match) return send(res, 404, { error: 'Unknown route.' });
+    let body;
+    if (req.method === 'POST') {
+      try { body = await readBody(req); } catch { return send(res, 400, { error: 'Invalid request body.' }); }
     }
-    if (req.method === 'POST' && path === '/claim') {
-      let input;
-      try {
-        input = await readBody(req);
-      } catch {
-        return json(res, 400, {error: 'Invalid request body'});
-      }
-      // TODO: Validate input, save the claim and return a useful response.
-      return json(res, 501, {error: 'Claim is not implemented yet'});
-    }
-    json(res, 404, {error: 'Unknown route'});
+    const out = await dispatch(req.method, match[1], { query: Object.fromEntries(url.searchParams), body });
+    send(res, out.status, out.body, out.status === 405 ? { Allow: out.body.allow } : {});
   } catch (error) {
     console.error(error);
-    json(res, 500, {error: 'Server error'});
+    send(res, 500, { error: 'Something went wrong on the server. Please try again.' });
   }
-}).listen(3030, '127.0.0.1', () => console.log('Open http://127.0.0.1:3030'));
+}).listen(PORT, '127.0.0.1', () => console.log(`Open http://127.0.0.1:${PORT}`));
