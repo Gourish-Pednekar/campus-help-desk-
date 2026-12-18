@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Campus help desk</title>
+<style>
+  :root {--ink:#173045; --muted:#5a6f7e; --line:#ccd7df; --bg:#f6f8fb; --green:#126757; --red:#963824}
+  * {box-sizing: border-box}
+  body {font: 17px/1.5 system-ui, sans-serif; max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; color: var(--ink); background: var(--bg)}
+  h1 {margin: 0 0 4px} h2 {font-size: 1.05rem; margin: 0 0 10px}
+  .sub {margin: 0 0 20px; color: var(--muted)}
+  section, article {background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin: 12px 0}
+  label {display: block; font-size: .85rem; font-weight: 600; margin-bottom: 4px}
+  input, textarea, button {font: inherit; padding: 6px 12px; border: 1px solid #99acb9; border-radius: 6px}
+  input, textarea {width: 100%}
+  textarea {resize: vertical; min-height: 64px}
+  button {background: var(--green); color: #fff; cursor: pointer; border-color: var(--green)}
+  button.ghost {background: #fff; color: var(--ink); border-color: #99acb9}
+  button[disabled] {opacity: .55; cursor: progress}
+  .row {display: grid; grid-template-columns: 2fr 1fr auto; gap: 10px; align-items: end}
+  .filters {display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 16px 0 4px}
+  .filters button {background: #fff; color: var(--ink); border-color: #99acb9}
+  .filters button[aria-pressed="true"] {background: var(--ink); color: #fff; border-color: var(--ink)}
+  .filters .refresh {margin-left: auto}
+  .count {font-weight: 700; margin-left: 6px}
+  #message {min-height: 1.6em; margin: 8px 0; font-weight: 600}
+  #message.error {color: var(--red)} #message.ok {color: var(--green)}
+  .head {display: flex; justify-content: space-between; gap: 8px; align-items: baseline}
+  .title {font-weight: 700}
+  .badge {font-size: .78rem; padding: 2px 10px; border-radius: 99px; border: 1px solid; white-space: nowrap}
+  .open {color: #8a5a00; background: #fff6e0; border-color: #e5c37a}
+  .in_progress {color: #0b4f8a; background: #e6f1fb; border-color: #8fb9e0}
+  .resolved {color: #0e5a3a; background: #e3f5ec; border-color: #8cc9a9}
+  .meta {color: var(--muted); font-size: .92rem; margin: 2px 0}
+  .note {margin: 8px 0 0; padding: 8px 12px; background: #f1f6f4; border-left: 4px solid var(--green); white-space: pre-wrap}
+  .actions {margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end}
+  .actions textarea {flex: 1 1 260px}
+  .empty {color: var(--muted); text-align: center}
+  @media (max-width: 560px) {.row {grid-template-columns: 1fr}}
+</style>
+<main>
+  <h1>Campus help desk</h1>
+  <p class="sub">Report problems, claim a job so nobody doubles up, and leave a note when it is fixed.</p>
+
+  <section aria-labelledby="who">
+    <h2 id="who">Who are you?</h2>
+    <label for="volunteer">Volunteer name (used when you claim a ticket)</label>
+    <input id="volunteer" maxlength="60" autocomplete="name" placeholder="e.g. Asha">
+  </section>
+
+  <section aria-labelledby="report">
+    <h2 id="report">Report a problem</h2>
+    <form id="report-form" class="row">
+      <div><label for="title">Title</label><input id="title" name="title" maxlength="120" placeholder="e.g. Printer offline" required></div>
+      <div><label for="room">Room</label><input id="room" name="room" maxlength="60" placeholder="e.g. Room 4" required></div>
+      <button type="submit">Report</button>
+    </form>
+  </section>
+
+  <p id="message" role="status" aria-live="polite"></p>
+
+  <nav class="filters" aria-label="Filter tickets" id="filters"></nav>
+  <div id="tickets"></div>
+</main>
+<script>
+  const FILTERS = [['all', 'All'], ['open', 'Open'], ['in_progress', 'In progress'], ['resolved', 'Resolved']];
+  const LABEL = {open: 'Open', in_progress: 'In progress', resolved: 'Resolved'};
+  const $ = (s) => document.querySelector(s);
+  const list = $('#tickets'), message = $('#message'), volunteer = $('#volunteer');
+  let filter = 'all';
+
+  try { volunteer.value = localStorage.getItem('volunteer') || ''; } catch {}
+  volunteer.addEventListener('input', () => { try { localStorage.setItem('volunteer', volunteer.value); } catch {} });
+
+  function say(text, kind) { message.textContent = text || ''; message.className = kind || ''; }
+
+  // All server calls go through here so errors from the server's validation are shown as written.
+  async function api(path, options) {
+    const response = await fetch(path, options);
+    let data = {};
+    try { data = await response.json(); } catch {}
+    if (!response.ok) { const e = new Error(data.error || 'Request failed (' + response.status + ').'); e.status = response.status; throw e; }
+    return data;
+  }
+  const post = (path, body) => api(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+
+  function el(tag, props = {}, ...kids) {
+    const node = Object.assign(document.createElement(tag), props); // textContent only: no HTML injection
+    node.append(...kids);
+    return node;
+  }
+  const when = (iso) => iso ? new Date(iso).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'}) : '';
+
+  function renderFilters(counts) {
+    $('#filters').replaceChildren(...FILTERS.map(([key, label]) => {
+      const b = el('button', {type: 'button'}, label, el('span', {className: 'count', textContent: counts[key] ?? 0}));
+      b.setAttribute('aria-pressed', String(key === filter));
+      b.addEventListener('click', () => { filter = key; say(''); load(); });
+      return b;
+    }));
+    $('#filters').append(el('button', {type: 'button', className: 'ghost refresh', textContent: 'Refresh'}));
+    $('#filters .refresh').addEventListener('click', () => load());
+  }
+
+  function renderTicket(t) {
+    const card = el('article');
+    card.append(el('div', {className: 'head'},
+      el('span', {className: 'title', textContent: '#' + t.id + ' · ' + t.title}),
+      el('span', {className: 'badge ' + t.status, textContent: LABEL[t.status]})));
+    card.append(el('div', {className: 'meta', textContent: 'Room: ' + (t.room || 'Not recorded')}));
+    card.append(el('div', {className: 'meta', textContent: t.owner ? 'Owner: ' + t.owner + (t.claimedAt ? ' · claimed ' + when(t.claimedAt) : '') : 'Unclaimed'}));
+    if (t.status === 'resolved') {
+      card.append(el('div', {className: 'meta', textContent: 'Resolved ' + when(t.resolvedAt)}));
+      card.append(el('p', {className: 'note', textContent: t.resolution}));
+    }
+    if (t.status === 'open') {
+      const btn = el('button', {type: 'button', textContent: 'Claim this ticket'});
+      btn.addEventListener('click', () => act(btn, () => post('/api/claim', {id: t.id, volunteer: volunteer.value})));
+      card.append(el('div', {className: 'actions'}, btn));
+    }
+    if (t.status === 'in_progress') {
+      const note = el('textarea', {maxLength: 500, placeholder: 'How was it fixed? (required)', ariaLabel: 'Resolution note for ticket ' + t.id});
+      const btn = el('button', {type: 'button', textContent: 'Resolve'});
+      btn.addEventListener('click', () => act(btn, () => post('/api/resolve', {id: t.id, resolution: note.value})));
+      card.append(el('div', {className: 'actions'}, note, btn));
+    }
+    return card;
+  }
+
+  async function load() {
+    const data = await api('/api/tickets?status=' + filter);
+    renderFilters(data.counts);
+    list.replaceChildren(...(data.tickets.length
+      ? data.tickets.map(renderTicket)
+      : [el('p', {className: 'empty', textContent: 'No tickets in this view.'})]));
+  }
+
+  // Run a write, show the server's message, and always reload so the screen matches the database.
+  async function act(button, fn) {
+    button.disabled = true;
+    try { const data = await fn(); say(data.message, 'ok'); }
+    catch (error) { say(error.message, 'error'); }
+    finally { button.disabled = false; }
+    await load().catch((e) => say(e.message, 'error'));
+  }
+
+  $('#report-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.target, button = form.querySelector('button');
+    await act(button, async () => {
+      const data = await post('/api/tickets', {title: form.title.value, room: form.room.value});
+      form.reset();
+      return data;
+    });
+  });
+
+  load().catch((error) => say(error.message, 'error'));
+</script>
+</html>
