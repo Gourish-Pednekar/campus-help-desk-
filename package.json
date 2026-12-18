@@ -1,0 +1,15 @@
+{
+  "name": "campus-help-desk",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Campus help desk: report, claim, resolve and filter tickets.",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node run-tests.mjs"
+  },
+  "dependencies": {
+    "@libsql/client": "0.15.15"
+  }
+}
